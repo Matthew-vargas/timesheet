@@ -14,7 +14,7 @@ PIN_PROTECTED_USERS = ['Matthew Vargas', 'Joan', 'Sophia Cohen', 'Lauren Bullitt
 
 # --- MongoDB connection ---
 def connect_db():
-    """Connect to MongoDB Atlas and return (timesheets_collection, users_collection)."""
+    """Connect to MongoDB Atlas and return (timesheets, users, expenses, clients) collections."""
     mongo_uri = os.environ.get('MONGO_URI')
     if not mongo_uri:
         raise RuntimeError('MONGO_URI is not set. Add it to your .env file or Render environment variables.')
@@ -24,11 +24,11 @@ def connect_db():
         client.server_info()
         db = client['OceansEdge']
         print('Connected to MongoDB: OceansEdge')
-        return db['timesheets'], db['users'], db['expenses']
+        return db['timesheets'], db['users'], db['expenses'], db['clients']
     except pymongo.errors.ServerSelectionTimeoutError as e:
         raise RuntimeError(f'Could not connect to MongoDB: {e}')
 
-timesheets_collection, users_collection, expenses_collection = connect_db()
+timesheets_collection, users_collection, expenses_collection, clients_collection = connect_db()
 
 EXPENSE_CATEGORIES = ['Rent', 'Hosting', 'Software & Subscriptions', 'Other']
 
@@ -402,9 +402,57 @@ TIMESHEET_TEMPLATE = """
     <title>Consulting Timesheet - {{ current_user }}</title>
     <script src="https://cdn.tailwindcss.com"></script>
     <style>
+        /* Screen: fixed column widths so Description gets all the leftover space */
+        #entries-table { table-layout: fixed; width: 100%; min-width: 760px; }
+        #entries-table .col-date { width: 9.75rem; }
+        #entries-table .col-type { width: 7.5rem; }
+        #entries-table .col-project { width: 13rem; }
+        #entries-table .col-hours { width: 6.5rem; }
+        #entries-table .col-action { width: 4.5rem; }
+        .print-desc { display: none; }
+
         @media print {
+            @page { margin: 0.5in; }
             .no-print { display: none !important; }
-            body { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+            body { print-color-adjust: exact; -webkit-print-color-adjust: exact; background: #fff !important; }
+            #timesheet { max-width: none !important; padding: 0 !important; }
+            #client { -webkit-appearance: none; appearance: none; }
+
+            /* Percentage widths on paper; Description gets the most room */
+            #entries-table { min-width: 0; }
+            #entries-table .col-date { width: 14%; }
+            #entries-table .col-type { width: 9%; }
+            #entries-table .col-project { width: 17%; }
+            #entries-table .col-hours { width: 11%; }
+            /* Keep the "$" prefix clear of the expense amount */
+            #entries-table td .relative > span { left: 0 !important; font-size: 11px; color: #111827; }
+            #entries-table input.entry-amount { padding-left: 0.85em !important; }
+
+            #entries-table th, #entries-table td {
+                padding: 4px 6px !important;
+                font-size: 11px;
+                line-height: 1.35;
+                vertical-align: top;
+            }
+            #entries-table tr { break-inside: avoid; page-break-inside: avoid; }
+            #entries-table input, #entries-table select {
+                padding: 0 !important;
+                font-size: 11px;
+                background: transparent !important;
+                border: 0 !important;
+            }
+            #entries-table select { -webkit-appearance: none; appearance: none; }
+            #entries-table input[type=date]::-webkit-calendar-picker-indicator { display: none; }
+            #entries-table input[type=number]::-webkit-inner-spin-button,
+            #entries-table input[type=number]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+
+            /* Swap the fixed-height textarea for a text block that grows to fit */
+            #entries-table textarea.entry-description { display: none !important; }
+            #entries-table .print-desc {
+                display: block;
+                white-space: pre-wrap;
+                overflow-wrap: anywhere;
+            }
         }
     </style>
 </head>
@@ -414,13 +462,13 @@ TIMESHEET_TEMPLATE = """
             <div class="flex justify-between items-center mb-6">
                 <h1 class="text-3xl font-bold text-gray-800">Consulting Timesheet</h1>
                 <div class="flex items-center gap-4 no-print">
-                    <div class="bg-blue-100 text-blue-800 px-4 py-2 rounded-lg font-semibold">
+                    <div class="bg-emerald-100 text-emerald-800 px-4 py-2 rounded-lg font-semibold">
                         <svg class="w-5 h-5 inline mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z"></path>
                         </svg>
                         {{ current_user }}
                     </div>
-                    <a href="/expenses" class="bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2 rounded-lg transition-colors text-sm font-medium">
+                    <a href="/expenses" class="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg transition-colors text-sm font-medium">
                         Expenses
                     </a>
                     <a href="/switch-user" class="bg-gray-600 hover:bg-gray-700 text-white px-4 py-2 rounded-lg transition-colors text-sm">
@@ -437,7 +485,7 @@ TIMESHEET_TEMPLATE = """
                     <input
                         type="text"
                         id="sheet-title"
-                        class="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
+                        class="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-emerald-500"
                         placeholder="e.g. October Consulting"
                     />
                 </div>
@@ -449,7 +497,7 @@ TIMESHEET_TEMPLATE = """
                     <input
                         type="text"
                         id="consultant"
-                        class="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
+                        class="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-emerald-500"
                         placeholder="Your name"
                         value="{{ current_user }}"
                     />
@@ -459,12 +507,32 @@ TIMESHEET_TEMPLATE = """
                     <label class="block text-sm font-medium text-gray-700 mb-2">
                         Client Name
                     </label>
-                    <input
-                        type="text"
-                        id="client"
-                        class="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
-                        placeholder="Client name"
-                    />
+                    <div class="flex gap-2">
+                        <select
+                            id="client"
+                            onchange="onClientChange(this)"
+                            class="flex-1 min-w-0 px-3 py-2 border border-gray-300 rounded-md bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                        ></select>
+                        <button type="button" id="edit-client-btn" onclick="openEditClient()" disabled
+                            title="Edit or delete this client"
+                            class="no-print px-3 py-2 border border-gray-300 rounded-md text-gray-600 hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed">
+                            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z"></path>
+                            </svg>
+                        </button>
+                    </div>
+                    <div id="new-client-row" class="hidden flex gap-2 mt-2 no-print">
+                        <input
+                            type="text"
+                            id="new-client-input"
+                            maxlength="100"
+                            placeholder="New client name"
+                            onkeydown="clientInputKey(event)"
+                            class="flex-1 px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                        />
+                        <button type="button" onclick="addNewClient()" class="px-4 py-2 bg-emerald-600 text-white text-sm rounded-md hover:bg-emerald-700">Add</button>
+                        <button type="button" onclick="cancelNewClient()" class="px-3 py-2 bg-gray-200 text-gray-700 text-sm rounded-md hover:bg-gray-300">Cancel</button>
+                    </div>
                 </div>
 
                 <div>
@@ -472,7 +540,7 @@ TIMESHEET_TEMPLATE = """
                     <input
                         type="date"
                         id="period-from"
-                        class="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
+                        class="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-emerald-500"
                         onchange="updatePeriodString()"
                     />
                 </div>
@@ -482,7 +550,7 @@ TIMESHEET_TEMPLATE = """
                     <input
                         type="date"
                         id="period-to"
-                        class="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
+                        class="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-emerald-500"
                         onchange="updatePeriodString()"
                     />
                 </div>
@@ -494,7 +562,7 @@ TIMESHEET_TEMPLATE = """
                     <input
                         type="number"
                         id="rate"
-                        class="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
+                        class="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-emerald-500"
                         placeholder="150.00"
                         step="0.01"
                         oninput="calculateTotals()"
@@ -507,25 +575,25 @@ TIMESHEET_TEMPLATE = """
 
         <div class="mb-6">
             <div class="overflow-x-auto">
-                <table class="w-full border-collapse">
+                <table id="entries-table" class="w-full border-collapse">
                     <thead>
                         <tr class="bg-gray-100">
-                            <th class="border border-gray-300 px-4 py-3 text-left text-sm font-semibold text-gray-700">
+                            <th class="col-date border border-gray-300 px-4 py-3 text-left text-sm font-semibold text-gray-700">
                                 Date
                             </th>
-                            <th class="border border-gray-300 px-4 py-3 text-left text-sm font-semibold text-gray-700">
+                            <th class="col-type border border-gray-300 px-4 py-3 text-left text-sm font-semibold text-gray-700">
                                 Type
                             </th>
-                            <th class="border border-gray-300 px-4 py-3 text-left text-sm font-semibold text-gray-700">
+                            <th class="col-project border border-gray-300 px-4 py-3 text-left text-sm font-semibold text-gray-700">
                                 Project/Task
                             </th>
-                            <th class="border border-gray-300 px-4 py-3 text-left text-sm font-semibold text-gray-700">
+                            <th class="col-desc border border-gray-300 px-4 py-3 text-left text-sm font-semibold text-gray-700">
                                 Description
                             </th>
-                            <th class="border border-gray-300 px-4 py-3 text-left text-sm font-semibold text-gray-700">
+                            <th class="col-hours border border-gray-300 px-2 py-3 text-left text-sm font-semibold text-gray-700">
                                 Hours / Amount
                             </th>
-                            <th class="border border-gray-300 px-4 py-3 text-center text-sm font-semibold text-gray-700 no-print">
+                            <th class="col-action border border-gray-300 px-4 py-3 text-center text-sm font-semibold text-gray-700 no-print">
                                 Action
                             </th>
                         </tr>
@@ -537,7 +605,7 @@ TIMESHEET_TEMPLATE = """
 
             <button
                 onclick="addEntry()"
-                class="mt-4 flex items-center gap-2 px-4 py-2 bg-blue-600 text-white rounded-md hover:bg-blue-700 transition-colors no-print"
+                class="mt-4 flex items-center gap-2 px-4 py-2 bg-emerald-600 text-white rounded-md hover:bg-emerald-700 transition-colors no-print"
             >
                 <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"></path>
@@ -555,7 +623,7 @@ TIMESHEET_TEMPLATE = """
                     </div>
                     <div class="flex justify-between items-center pt-2 border-t border-gray-300" id="total-amount-row" style="display: none;">
                         <span class="text-lg font-semibold text-gray-700">Total Amount:</span>
-                        <span class="text-2xl font-bold text-green-700" id="total-amount">$0.00</span>
+                        <span class="text-2xl font-bold text-emerald-700" id="total-amount">$0.00</span>
                     </div>
                 </div>
             </div>
@@ -568,7 +636,7 @@ TIMESHEET_TEMPLATE = """
         <div class="mt-8 flex gap-4 no-print flex-wrap">
             <button
                 onclick="saveTimesheet()"
-                class="flex items-center gap-2 px-6 py-3 bg-blue-600 text-white rounded-md hover:bg-blue-700 transition-colors font-medium"
+                class="flex items-center gap-2 px-6 py-3 bg-emerald-600 text-white rounded-md hover:bg-emerald-700 transition-colors font-medium"
             >
                 <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7H5a2 2 0 00-2 2v9a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-3m-1 4l-3 3m0 0l-3-3m3 3V4"></path>
@@ -628,6 +696,25 @@ TIMESHEET_TEMPLATE = """
         </div>
     </div>
 
+    <!-- Edit / delete client -->
+    <div id="client-modal" class="fixed inset-0 bg-black bg-opacity-50 hidden items-center justify-center z-50 no-print" onclick="closeClientModal(event)">
+        <div class="bg-white rounded-lg p-6 max-w-md w-full mx-4" onclick="event.stopPropagation()">
+            <h2 class="text-xl font-bold text-gray-800 mb-4">Edit Client</h2>
+            <label class="block text-sm font-medium text-gray-700 mb-2">Client name</label>
+            <input type="text" id="edit-client-input" maxlength="100" onkeydown="editClientKey(event)"
+                class="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-emerald-500" />
+            <p class="text-xs text-gray-500 mt-2">Renaming also updates this client on all of your saved timesheets and expense reports.</p>
+            <p id="edit-client-error" class="hidden text-sm text-red-600 mt-2"></p>
+            <div class="flex justify-between items-center mt-6">
+                <button type="button" onclick="deleteClient()" class="px-4 py-2 bg-red-600 text-white text-sm rounded-md hover:bg-red-700">Delete</button>
+                <div class="flex gap-2">
+                    <button type="button" onclick="closeClientModal()" class="px-4 py-2 bg-gray-200 text-gray-700 text-sm rounded-md hover:bg-gray-300">Cancel</button>
+                    <button type="button" onclick="saveClientEdit()" class="px-4 py-2 bg-emerald-600 text-white text-sm rounded-md hover:bg-emerald-700">Save</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
     <script>
         let entryId = 0;
         let currentTimesheetId = null;
@@ -642,25 +729,25 @@ TIMESHEET_TEMPLATE = """
             const isExpense = currentType === 'expense';
             row.innerHTML =
                 '<td class="border border-gray-300 px-2 py-2">' +
-                    '<input type="date" class="entry-date w-full px-2 py-1 border-0 focus:outline-none focus:ring-1 focus:ring-blue-500 rounded" />' +
+                    '<input type="date" class="entry-date w-full px-2 py-1 border-0 focus:outline-none focus:ring-1 focus:ring-emerald-500 rounded" />' +
                 '</td>' +
                 '<td class="border border-gray-300 px-2 py-2">' +
-                    '<select class="entry-type w-full px-2 py-1 border border-gray-200 focus:outline-none focus:ring-1 focus:ring-blue-500 rounded bg-white text-sm" onchange="toggleEntryType(this, ' + entryId + ')">' +
+                    '<select class="entry-type w-full px-2 py-1 border border-gray-200 focus:outline-none focus:ring-1 focus:ring-emerald-500 rounded bg-white text-sm" onchange="toggleEntryType(this, ' + entryId + ')">' +
                         '<option value="hours"' + (!isExpense ? ' selected' : '') + '>Hours</option>' +
                         '<option value="expense"' + (isExpense ? ' selected' : '') + '>Expense</option>' +
                     '</select>' +
                 '</td>' +
                 '<td class="border border-gray-300 px-2 py-2">' +
-                    '<input type="text" class="entry-project w-full px-2 py-1 border-0 focus:outline-none focus:ring-1 focus:ring-blue-500 rounded" placeholder="Project name" />' +
+                    '<input type="text" class="entry-project w-full px-2 py-1 border-0 focus:outline-none focus:ring-1 focus:ring-emerald-500 rounded" placeholder="Project name" />' +
                 '</td>' +
                 '<td class="border border-gray-300 px-2 py-2">' +
-                    '<textarea class="entry-description w-full px-2 py-1 border-0 focus:outline-none focus:ring-1 focus:ring-blue-500 rounded resize-y min-h-[2.5rem]" placeholder="Work description" rows="2"></textarea>' +
+                    '<textarea class="entry-description w-full px-2 py-1 border-0 focus:outline-none focus:ring-1 focus:ring-emerald-500 rounded resize-y min-h-[2.5rem]" placeholder="Work description" rows="2"></textarea>' +
                 '</td>' +
                 '<td class="border border-gray-300 px-2 py-2">' +
                     '<div class="relative">' +
                         (isExpense ? '<span class="absolute left-2 top-1/2 -translate-y-1/2 text-gray-500 text-sm">$</span>' : '') +
                         '<input type="number" ' +
-                            'class="' + (isExpense ? 'expense-input entry-amount' : 'hours-input entry-hours') + ' w-full px-2 py-1 ' + (isExpense ? 'pl-5' : '') + ' border-0 focus:outline-none focus:ring-1 focus:ring-blue-500 rounded" ' +
+                            'class="' + (isExpense ? 'expense-input entry-amount' : 'hours-input entry-hours') + ' w-full px-2 py-1 ' + (isExpense ? 'pl-5' : '') + ' border-0 focus:outline-none focus:ring-1 focus:ring-emerald-500 rounded" ' +
                             'placeholder="' + (isExpense ? '0.00' : '0.0') + '" ' +
                             'step="' + (isExpense ? '0.01' : '0.25') + '" ' +
                             'min="0" ' +
@@ -685,7 +772,7 @@ TIMESHEET_TEMPLATE = """
                 '<div class="relative">' +
                     (isExpense ? '<span class="absolute left-2 top-1/2 -translate-y-1/2 text-gray-500 text-sm">$</span>' : '') +
                     '<input type="number" ' +
-                        'class="' + (isExpense ? 'expense-input entry-amount' : 'hours-input entry-hours') + ' w-full px-2 py-1 ' + (isExpense ? 'pl-5' : '') + ' border-0 focus:outline-none focus:ring-1 focus:ring-blue-500 rounded" ' +
+                        'class="' + (isExpense ? 'expense-input entry-amount' : 'hours-input entry-hours') + ' w-full px-2 py-1 ' + (isExpense ? 'pl-5' : '') + ' border-0 focus:outline-none focus:ring-1 focus:ring-emerald-500 rounded" ' +
                         'placeholder="' + (isExpense ? '0.00' : '0.0') + '" ' +
                         'step="' + (isExpense ? '0.01' : '0.25') + '" ' +
                         'min="0" ' +
@@ -701,6 +788,169 @@ TIMESHEET_TEMPLATE = """
                 calculateTotals();
             }
         }
+
+        // Before printing, mirror each Description textarea into a plain block that
+        // grows with its text, so nothing is clipped in the exported PDF.
+        function preparePrint() {
+            document.querySelectorAll('textarea.entry-description').forEach(function(ta) {
+                let mirror = ta.nextElementSibling;
+                if (!mirror || !mirror.classList.contains('print-desc')) {
+                    mirror = document.createElement('div');
+                    mirror.className = 'print-desc';
+                    ta.insertAdjacentElement('afterend', mirror);
+                }
+                mirror.textContent = ta.value;
+            });
+        }
+        window.addEventListener('beforeprint', preparePrint);
+
+        // ---- Client list (per user, stored server-side) ----
+        let clientList = [];
+        let lastClient = '';
+
+        async function loadClients() {
+            try {
+                const res = await fetch('/api/clients');
+                if (res.ok) clientList = await res.json();
+            } catch (e) { clientList = []; }
+            renderClientOptions(document.getElementById('client').value);
+        }
+
+        function renderClientOptions(selected) {
+            const sel = document.getElementById('client');
+            sel.innerHTML = '';
+            const addOpt = function(value, label) {
+                const o = document.createElement('option');
+                o.value = value;
+                o.textContent = label;
+                sel.appendChild(o);
+            };
+            addOpt('', 'Select client...');
+            clientList.forEach(function(c) { addOpt(c, c); });
+            // A loaded sheet's client stays selectable even if it is not in the list
+            if (selected && clientList.indexOf(selected) === -1) addOpt(selected, selected);
+            addOpt('__new__', '+ Add new client...');
+            sel.value = selected || '';
+            lastClient = sel.value;
+            updateClientButton();
+        }
+
+        function setClient(name) { renderClientOptions(name || ''); }
+
+        function onClientChange(sel) {
+            if (sel.value === '__new__') {
+                sel.value = lastClient;
+                const row = document.getElementById('new-client-row');
+                row.classList.remove('hidden');
+                document.getElementById('new-client-input').focus();
+            } else {
+                lastClient = sel.value;
+                updateClientButton();
+            }
+        }
+
+        function clientInputKey(event) {
+            if (event.key === 'Enter') { event.preventDefault(); addNewClient(); }
+            else if (event.key === 'Escape') { cancelNewClient(); }
+        }
+
+        function cancelNewClient() {
+            document.getElementById('new-client-input').value = '';
+            document.getElementById('new-client-row').classList.add('hidden');
+        }
+
+        async function addNewClient() {
+            const name = document.getElementById('new-client-input').value.trim();
+            if (!name) return;
+            try {
+                const res = await fetch('/api/clients', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ name: name })
+                });
+                const data = await res.json();
+                if (!res.ok) { alert(data.error || 'Could not add client.'); return; }
+                clientList = data.clients;
+                renderClientOptions(data.name);
+                cancelNewClient();
+            } catch (e) { alert('Error adding client: ' + e.message); }
+        }
+
+        // ---- Edit / delete a client ----
+        let editingClient = '';
+
+        function updateClientButton() {
+            document.getElementById('edit-client-btn').disabled = !document.getElementById('client').value;
+        }
+
+        function showClientError(msg) {
+            const el = document.getElementById('edit-client-error');
+            el.textContent = msg;
+            el.classList.toggle('hidden', !msg);
+        }
+
+        function openEditClient() {
+            const current = document.getElementById('client').value;
+            if (!current) return;
+            editingClient = current;
+            const input = document.getElementById('edit-client-input');
+            input.value = current;
+            showClientError('');
+            const modal = document.getElementById('client-modal');
+            modal.classList.remove('hidden');
+            modal.classList.add('flex');
+            input.focus();
+            input.select();
+        }
+
+        function closeClientModal(event) {
+            if (!event || event.target.id === 'client-modal') {
+                const modal = document.getElementById('client-modal');
+                modal.classList.add('hidden');
+                modal.classList.remove('flex');
+            }
+        }
+
+        function editClientKey(event) {
+            if (event.key === 'Enter') { event.preventDefault(); saveClientEdit(); }
+            else if (event.key === 'Escape') { closeClientModal(); }
+        }
+
+        async function saveClientEdit() {
+            const newName = document.getElementById('edit-client-input').value.trim();
+            if (!newName) { showClientError('Client name cannot be empty.'); return; }
+            if (newName === editingClient) { closeClientModal(); return; }
+            try {
+                const res = await fetch('/api/clients', {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ name: editingClient, new_name: newName })
+                });
+                const data = await res.json();
+                if (!res.ok) { showClientError(data.error || 'Could not update client.'); return; }
+                clientList = data.clients;
+                renderClientOptions(data.name);
+                closeClientModal();
+            } catch (e) { showClientError('Error: ' + e.message); }
+        }
+
+        async function deleteClient() {
+            if (!confirm('Delete client "' + editingClient + '"?')) return;
+            try {
+                const res = await fetch('/api/clients', {
+                    method: 'DELETE',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ name: editingClient })
+                });
+                const data = await res.json();
+                if (!res.ok) { showClientError(data.error || 'Could not delete client.'); return; }
+                clientList = data.clients;
+                renderClientOptions('');
+                closeClientModal();
+            } catch (e) { showClientError('Error: ' + e.message); }
+        }
+
+        loadClients();
 
         function calculateTotals() {
             let totalHours = 0;
@@ -872,6 +1122,11 @@ TIMESHEET_TEMPLATE = """
                 const db = await response.json();
                 const listDiv = document.getElementById('saved-timesheets-list');
 
+                // Most recently created/updated first (savedDate refreshes on every save)
+                db.sort(function(a, b) {
+                    return (Date.parse(b.savedDate) || b.id || 0) - (Date.parse(a.savedDate) || a.id || 0);
+                });
+
                 if (db.length === 0) {
                     listDiv.innerHTML = '<p class="text-gray-600 text-center py-8">No saved timesheets yet.</p>';
                 } else {
@@ -882,7 +1137,7 @@ TIMESHEET_TEMPLATE = """
                             '<div class="border border-gray-300 rounded-lg p-4 hover:bg-gray-50">' +
                                 '<div class="flex justify-between items-start mb-2">' +
                                     '<div>' +
-                                        (timesheet.title ? '<p class="text-xs font-semibold text-blue-600 uppercase tracking-wide mb-1">' + timesheet.title + '</p>' : '') +
+                                        (timesheet.title ? '<p class="text-xs font-semibold text-emerald-600 uppercase tracking-wide mb-1">' + timesheet.title + '</p>' : '') +
                                         '<h3 class="font-semibold text-lg text-gray-800">' + timesheet.client + '</h3>' +
                                         '<p class="text-sm text-gray-600">Consultant: ' + timesheet.consultant + '</p>' +
                                         '<p class="text-sm text-gray-600">Period: ' + timesheet.period + '</p>' +
@@ -890,11 +1145,11 @@ TIMESHEET_TEMPLATE = """
                                     '</div>' +
                                     '<div class="text-right">' +
                                         '<p class="text-lg font-bold text-gray-800">' + timesheet.totalHours.toFixed(2) + ' hrs</p>' +
-                                        (timesheet.totalAmount > 0 ? '<p class="text-md font-semibold text-green-700">$' + timesheet.totalAmount.toFixed(2) + '</p>' : '') +
+                                        (timesheet.totalAmount > 0 ? '<p class="text-md font-semibold text-emerald-700">$' + timesheet.totalAmount.toFixed(2) + '</p>' : '') +
                                     '</div>' +
                                 '</div>' +
                                 '<div class="flex gap-2 mt-3">' +
-                                    '<button onclick="loadTimesheet(' + timesheet.id + ')" class="px-3 py-1 bg-blue-600 text-white text-sm rounded hover:bg-blue-700">Load</button>' +
+                                    '<button onclick="loadTimesheet(' + timesheet.id + ')" class="px-3 py-1 bg-emerald-600 text-white text-sm rounded hover:bg-emerald-700">Load</button>' +
                                     '<button onclick="deleteTimesheet(' + timesheet.id + ')" class="px-3 py-1 bg-red-600 text-white text-sm rounded hover:bg-red-700">Delete</button>' +
                                 '</div>' +
                             '</div>';
@@ -923,7 +1178,7 @@ TIMESHEET_TEMPLATE = """
 
                 document.getElementById('sheet-title').value = timesheet.title || '';
                 document.getElementById('consultant').value = timesheet.consultant;
-                document.getElementById('client').value = timesheet.client;
+                setClient(timesheet.client);
                 document.getElementById('rate').value = timesheet.rate;
 
                 // Restore period date fields
@@ -1045,14 +1300,60 @@ EXPENSE_TEMPLATE = """
     <title>Expense Report - {{ current_user }}</title>
     <script src="https://cdn.tailwindcss.com"></script>
     <style>
+        /* Screen: fixed column widths so Description gets all the leftover space */
+        #entries-table { table-layout: fixed; width: 100%; min-width: 760px; }
+        #entries-table .col-date { width: 9.75rem; }
+        #entries-table .col-category { width: 13.5rem; }
+        #entries-table .col-amount { width: 8rem; }
+        #entries-table .col-action { width: 4.5rem; }
+        .print-desc { display: none; }
+        /* Amount still to be entered on a copied row */
+        .needs-amount { background-color: #fef3c7; }
+
         @media print {
+            @page { margin: 0.5in; }
             .no-print { display: none !important; }
-            body { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+            body { print-color-adjust: exact; -webkit-print-color-adjust: exact; background: #fff !important; }
+            #expense-report { max-width: none !important; padding: 0 !important; }
+            #client { -webkit-appearance: none; appearance: none; }
+
+            #entries-table { table-layout: fixed; width: 100%; min-width: 0; }
+            #entries-table .col-date { width: 15%; }
+            #entries-table .col-category { width: 20%; }
+            #entries-table .col-amount { width: 13%; }
+            /* Keep the "$" prefix clear of the amount */
+            #entries-table td .relative > span { left: 0 !important; font-size: 11px; color: #111827; }
+            #entries-table input.entry-amount { padding-left: 0.85em !important; }
+
+            #entries-table th, #entries-table td {
+                padding: 4px 6px !important;
+                font-size: 11px;
+                line-height: 1.35;
+                vertical-align: top;
+            }
+            #entries-table tr { break-inside: avoid; page-break-inside: avoid; }
+            #entries-table input, #entries-table select {
+                padding: 0 !important;
+                font-size: 11px;
+                background: transparent !important;
+                border: 0 !important;
+            }
+            #entries-table select { -webkit-appearance: none; appearance: none; }
+            #entries-table input[type=date]::-webkit-calendar-picker-indicator { display: none; }
+            #entries-table input[type=number]::-webkit-inner-spin-button,
+            #entries-table input[type=number]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+
+            #entries-table textarea.entry-description { display: none !important; }
+            #entries-table .print-desc {
+                display: block;
+                white-space: pre-wrap;
+                overflow-wrap: anywhere;
+            }
         }
     </style>
 </head>
 <body class="bg-gray-50">
-    <div class="max-w-5xl mx-auto p-8 bg-white" id="expense-report">
+    <div class="max-w-6xl mx-auto p-8 bg-white" id="expense-report">
         <div class="mb-8">
             <div class="flex justify-between items-center mb-6">
                 <h1 class="text-3xl font-bold text-gray-800">Expense Report</h1>
@@ -1087,9 +1388,24 @@ EXPENSE_TEMPLATE = """
                 </div>
                 <div class="col-span-2">
                     <label class="block text-sm font-medium text-gray-700 mb-2">Client</label>
-                    <input type="text" id="client"
-                        class="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                        placeholder="Client name" />
+                    <div class="flex gap-2">
+                        <select id="client" onchange="onClientChange(this)"
+                            class="flex-1 min-w-0 px-3 py-2 border border-gray-300 rounded-md bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"></select>
+                        <button type="button" id="edit-client-btn" onclick="openEditClient()" disabled
+                            title="Edit or delete this client"
+                            class="no-print px-3 py-2 border border-gray-300 rounded-md text-gray-600 hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed">
+                            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z"></path>
+                            </svg>
+                        </button>
+                    </div>
+                    <div id="new-client-row" class="hidden flex gap-2 mt-2 no-print">
+                        <input type="text" id="new-client-input" maxlength="100" placeholder="New client name"
+                            onkeydown="clientInputKey(event)"
+                            class="flex-1 px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-emerald-500" />
+                        <button type="button" onclick="addNewClient()" class="px-4 py-2 bg-emerald-600 text-white text-sm rounded-md hover:bg-emerald-700">Add</button>
+                        <button type="button" onclick="cancelNewClient()" class="px-3 py-2 bg-gray-200 text-gray-700 text-sm rounded-md hover:bg-gray-300">Cancel</button>
+                    </div>
                 </div>
                 <div>
                     <label class="block text-sm font-medium text-gray-700 mb-2">Period From</label>
@@ -1110,26 +1426,35 @@ EXPENSE_TEMPLATE = """
 
         <div class="mb-6">
             <div class="overflow-x-auto">
-                <table class="w-full border-collapse">
+                <table id="entries-table" class="w-full border-collapse">
                     <thead>
                         <tr class="bg-gray-100">
-                            <th class="border border-gray-300 px-4 py-3 text-left text-sm font-semibold text-gray-700">Date</th>
-                            <th class="border border-gray-300 px-4 py-3 text-left text-sm font-semibold text-gray-700">Category</th>
-                            <th class="border border-gray-300 px-4 py-3 text-left text-sm font-semibold text-gray-700">Description</th>
-                            <th class="border border-gray-300 px-4 py-3 text-left text-sm font-semibold text-gray-700">Amount</th>
-                            <th class="border border-gray-300 px-4 py-3 text-center text-sm font-semibold text-gray-700 no-print">Action</th>
+                            <th class="col-date border border-gray-300 px-4 py-3 text-left text-sm font-semibold text-gray-700">Date</th>
+                            <th class="col-category border border-gray-300 px-4 py-3 text-left text-sm font-semibold text-gray-700">Category</th>
+                            <th class="col-desc border border-gray-300 px-4 py-3 text-left text-sm font-semibold text-gray-700">Description</th>
+                            <th class="col-amount border border-gray-300 px-4 py-3 text-left text-sm font-semibold text-gray-700">Amount</th>
+                            <th class="col-action border border-gray-300 px-4 py-3 text-center text-sm font-semibold text-gray-700 no-print">Action</th>
                         </tr>
                     </thead>
                     <tbody id="entries-tbody"></tbody>
                 </table>
             </div>
-            <button onclick="addEntry()"
-                class="mt-4 flex items-center gap-2 px-4 py-2 bg-emerald-600 text-white rounded-md hover:bg-emerald-700 transition-colors no-print">
-                <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"></path>
-                </svg>
-                Add Row
-            </button>
+            <div class="flex flex-wrap gap-3 no-print">
+                <button onclick="addEntry()"
+                    class="mt-4 flex items-center gap-2 px-4 py-2 bg-emerald-600 text-white rounded-md hover:bg-emerald-700 transition-colors">
+                    <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"></path>
+                    </svg>
+                    Add Row
+                </button>
+                <button onclick="showCopyModal()"
+                    class="mt-4 flex items-center gap-2 px-4 py-2 bg-white text-emerald-700 border border-emerald-600 rounded-md hover:bg-emerald-50 transition-colors">
+                    <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"></path>
+                    </svg>
+                    Copy Rows from Previous Report
+                </button>
+            </div>
         </div>
 
         <div class="border-t-2 border-gray-300 pt-4">
@@ -1199,6 +1524,49 @@ EXPENSE_TEMPLATE = """
         </div>
     </div>
 
+    <!-- Copy rows from a previous report -->
+    <div id="copy-modal" class="fixed inset-0 bg-black bg-opacity-50 hidden items-center justify-center z-50 no-print" onclick="closeCopyModal(event)">
+        <div class="bg-white rounded-lg p-6 max-w-3xl w-full mx-4 max-h-[80vh] overflow-y-auto" onclick="event.stopPropagation()">
+            <div class="flex justify-between items-center mb-2">
+                <h2 class="text-2xl font-bold text-gray-800">Copy Rows from a Previous Report</h2>
+                <button onclick="closeCopyModal()" class="text-gray-600 hover:text-gray-800">
+                    <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path>
+                    </svg>
+                </button>
+            </div>
+            <p class="text-sm text-gray-600 mb-3">
+                Copies each row's category and description, and moves the dates into your current period.
+                Rows marked <strong>varies</strong> come across with the amount blank so you can enter this period's figure;
+                all other rows keep their amount.
+            </p>
+            <label class="flex items-center gap-2 text-sm text-gray-700 mb-4 cursor-pointer">
+                <input type="checkbox" id="copy-clear-amounts" />
+                Leave every amount blank (I will enter them all)
+            </label>
+            <div id="copy-reports-list"></div>
+        </div>
+    </div>
+
+    <!-- Edit / delete client -->
+    <div id="client-modal" class="fixed inset-0 bg-black bg-opacity-50 hidden items-center justify-center z-50 no-print" onclick="closeClientModal(event)">
+        <div class="bg-white rounded-lg p-6 max-w-md w-full mx-4" onclick="event.stopPropagation()">
+            <h2 class="text-xl font-bold text-gray-800 mb-4">Edit Client</h2>
+            <label class="block text-sm font-medium text-gray-700 mb-2">Client name</label>
+            <input type="text" id="edit-client-input" maxlength="100" onkeydown="editClientKey(event)"
+                class="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-emerald-500" />
+            <p class="text-xs text-gray-500 mt-2">Renaming also updates this client on all of your saved timesheets and expense reports.</p>
+            <p id="edit-client-error" class="hidden text-sm text-red-600 mt-2"></p>
+            <div class="flex justify-between items-center mt-6">
+                <button type="button" onclick="deleteClient()" class="px-4 py-2 bg-red-600 text-white text-sm rounded-md hover:bg-red-700">Delete</button>
+                <div class="flex gap-2">
+                    <button type="button" onclick="closeClientModal()" class="px-4 py-2 bg-gray-200 text-gray-700 text-sm rounded-md hover:bg-gray-300">Cancel</button>
+                    <button type="button" onclick="saveClientEdit()" class="px-4 py-2 bg-emerald-600 text-white text-sm rounded-md hover:bg-emerald-700">Save</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
     <script>
         const CATEGORIES = {{ categories|tojson }};
         let entryId = 0;
@@ -1231,8 +1599,11 @@ EXPENSE_TEMPLATE = """
                 '<td class="border border-gray-300 px-2 py-2">' +
                     '<div class="relative">' +
                         '<span class="absolute left-2 top-1/2 -translate-y-1/2 text-gray-500 text-sm">$</span>' +
-                        '<input type="number" class="entry-amount w-full pl-5 px-2 py-1 border-0 focus:outline-none focus:ring-1 focus:ring-emerald-500 rounded" placeholder="0.00" step="0.01" min="0" oninput="calculateTotal()" />' +
+                        '<input type="number" class="entry-amount w-full pl-5 px-2 py-1 border-0 focus:outline-none focus:ring-1 focus:ring-emerald-500 rounded" placeholder="0.00" step="0.01" min="0" oninput="onAmountInput(this)" />' +
                     '</div>' +
+                    '<label class="no-print flex items-center gap-1 mt-1 text-xs text-gray-500 cursor-pointer" title="Tick if this amount changes each period. When rows are copied into a new report, the amount is left blank for you to fill in.">' +
+                        '<input type="checkbox" class="entry-varies" /> varies' +
+                    '</label>' +
                 '</td>' +
                 '<td class="border border-gray-300 px-2 py-2 text-center no-print">' +
                     '<button onclick="removeEntry(' + entryId + ')" class="text-red-600 hover:text-red-800 p-1">' +
@@ -1247,6 +1618,297 @@ EXPENSE_TEMPLATE = """
         function removeEntry(id) {
             const row = document.getElementById('entry-' + id);
             if (row) { row.remove(); calculateTotal(); }
+        }
+
+        // Before printing, mirror each Description textarea into a plain block that
+        // grows with its text, so nothing is clipped in the exported PDF.
+        function preparePrint() {
+            document.querySelectorAll('textarea.entry-description').forEach(function(ta) {
+                let mirror = ta.nextElementSibling;
+                if (!mirror || !mirror.classList.contains('print-desc')) {
+                    mirror = document.createElement('div');
+                    mirror.className = 'print-desc';
+                    ta.insertAdjacentElement('afterend', mirror);
+                }
+                mirror.textContent = ta.value;
+            });
+        }
+        window.addEventListener('beforeprint', preparePrint);
+
+        // ---- Client list (per user, stored server-side) ----
+        let clientList = [];
+        let lastClient = '';
+
+        async function loadClients() {
+            try {
+                const res = await fetch('/api/clients');
+                if (res.ok) clientList = await res.json();
+            } catch (e) { clientList = []; }
+            renderClientOptions(document.getElementById('client').value);
+        }
+
+        function renderClientOptions(selected) {
+            const sel = document.getElementById('client');
+            sel.innerHTML = '';
+            const addOpt = function(value, label) {
+                const o = document.createElement('option');
+                o.value = value;
+                o.textContent = label;
+                sel.appendChild(o);
+            };
+            addOpt('', 'Select client...');
+            clientList.forEach(function(c) { addOpt(c, c); });
+            // A loaded report's client stays selectable even if it is not in the list
+            if (selected && clientList.indexOf(selected) === -1) addOpt(selected, selected);
+            addOpt('__new__', '+ Add new client...');
+            sel.value = selected || '';
+            lastClient = sel.value;
+            updateClientButton();
+        }
+
+        function setClient(name) { renderClientOptions(name || ''); }
+
+        function onClientChange(sel) {
+            if (sel.value === '__new__') {
+                sel.value = lastClient;
+                const row = document.getElementById('new-client-row');
+                row.classList.remove('hidden');
+                document.getElementById('new-client-input').focus();
+            } else {
+                lastClient = sel.value;
+                updateClientButton();
+            }
+        }
+
+        function clientInputKey(event) {
+            if (event.key === 'Enter') { event.preventDefault(); addNewClient(); }
+            else if (event.key === 'Escape') { cancelNewClient(); }
+        }
+
+        function cancelNewClient() {
+            document.getElementById('new-client-input').value = '';
+            document.getElementById('new-client-row').classList.add('hidden');
+        }
+
+        async function addNewClient() {
+            const name = document.getElementById('new-client-input').value.trim();
+            if (!name) return;
+            try {
+                const res = await fetch('/api/clients', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ name: name })
+                });
+                const data = await res.json();
+                if (!res.ok) { alert(data.error || 'Could not add client.'); return; }
+                clientList = data.clients;
+                renderClientOptions(data.name);
+                cancelNewClient();
+            } catch (e) { alert('Error adding client: ' + e.message); }
+        }
+
+        // ---- Edit / delete a client ----
+        let editingClient = '';
+
+        function updateClientButton() {
+            document.getElementById('edit-client-btn').disabled = !document.getElementById('client').value;
+        }
+
+        function showClientError(msg) {
+            const el = document.getElementById('edit-client-error');
+            el.textContent = msg;
+            el.classList.toggle('hidden', !msg);
+        }
+
+        function openEditClient() {
+            const current = document.getElementById('client').value;
+            if (!current) return;
+            editingClient = current;
+            const input = document.getElementById('edit-client-input');
+            input.value = current;
+            showClientError('');
+            const modal = document.getElementById('client-modal');
+            modal.classList.remove('hidden');
+            modal.classList.add('flex');
+            input.focus();
+            input.select();
+        }
+
+        function closeClientModal(event) {
+            if (!event || event.target.id === 'client-modal') {
+                const modal = document.getElementById('client-modal');
+                modal.classList.add('hidden');
+                modal.classList.remove('flex');
+            }
+        }
+
+        function editClientKey(event) {
+            if (event.key === 'Enter') { event.preventDefault(); saveClientEdit(); }
+            else if (event.key === 'Escape') { closeClientModal(); }
+        }
+
+        async function saveClientEdit() {
+            const newName = document.getElementById('edit-client-input').value.trim();
+            if (!newName) { showClientError('Client name cannot be empty.'); return; }
+            if (newName === editingClient) { closeClientModal(); return; }
+            try {
+                const res = await fetch('/api/clients', {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ name: editingClient, new_name: newName })
+                });
+                const data = await res.json();
+                if (!res.ok) { showClientError(data.error || 'Could not update client.'); return; }
+                clientList = data.clients;
+                renderClientOptions(data.name);
+                closeClientModal();
+            } catch (e) { showClientError('Error: ' + e.message); }
+        }
+
+        async function deleteClient() {
+            if (!confirm('Delete client "' + editingClient + '"?')) return;
+            try {
+                const res = await fetch('/api/clients', {
+                    method: 'DELETE',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ name: editingClient })
+                });
+                const data = await res.json();
+                if (!res.ok) { showClientError(data.error || 'Could not delete client.'); return; }
+                clientList = data.clients;
+                renderClientOptions('');
+                closeClientModal();
+            } catch (e) { showClientError('Error: ' + e.message); }
+        }
+
+        loadClients();
+
+        // ---- Copy rows from a previous report ----
+        let copyReports = [];
+
+        function onAmountInput(el) {
+            el.classList.remove('needs-amount');
+            calculateTotal();
+        }
+
+        function monthIndex(dateStr) {
+            const p = dateStr.split('-');
+            return parseInt(p[0], 10) * 12 + (parseInt(p[1], 10) - 1);
+        }
+
+        // Same day of the month, n months later (clamped, so Jan 31 + 1 month = Feb 28)
+        function shiftMonths(dateStr, n) {
+            const p = dateStr.split('-').map(Number);
+            const target = new Date(p[0], p[1] - 1 + n, 1);
+            const lastDay = new Date(target.getFullYear(), target.getMonth() + 1, 0).getDate();
+            target.setDate(Math.min(p[2], lastDay));
+            return target.getFullYear() + '-' +
+                String(target.getMonth() + 1).padStart(2, '0') + '-' +
+                String(target.getDate()).padStart(2, '0');
+        }
+
+        function closeCopyModal(event) {
+            if (!event || event.target.id === 'copy-modal') {
+                document.getElementById('copy-modal').classList.add('hidden');
+                document.getElementById('copy-modal').classList.remove('flex');
+            }
+        }
+
+        async function showCopyModal() {
+            try {
+                const response = await fetch('/api/expenses');
+                copyReports = await response.json();
+                copyReports.sort(function(a, b) {
+                    return (Date.parse(b.savedDate) || b.id || 0) - (Date.parse(a.savedDate) || a.id || 0);
+                });
+                document.getElementById('copy-clear-amounts').checked = false;
+
+                const listDiv = document.getElementById('copy-reports-list');
+                listDiv.innerHTML = '';
+                if (copyReports.length === 0) {
+                    const none = document.createElement('p');
+                    none.className = 'text-gray-600 text-center py-8';
+                    none.textContent = 'No saved reports to copy from yet.';
+                    listDiv.appendChild(none);
+                }
+                copyReports.forEach(function(r) {
+                    const card = document.createElement('div');
+                    card.className = 'border border-gray-300 rounded-lg p-4 mb-3 flex justify-between items-center gap-4 hover:bg-gray-50';
+
+                    const info = document.createElement('div');
+                    if (r.title) {
+                        const t = document.createElement('p');
+                        t.className = 'text-xs font-semibold text-emerald-600 uppercase tracking-wide mb-1';
+                        t.textContent = r.title;
+                        info.appendChild(t);
+                    }
+                    const c = document.createElement('h3');
+                    c.className = 'font-semibold text-lg text-gray-800';
+                    c.textContent = r.client || '(no client)';
+                    info.appendChild(c);
+                    const meta = document.createElement('p');
+                    meta.className = 'text-sm text-gray-600';
+                    const entries = r.entries || [];
+                    const variesCount = entries.filter(function(e) { return e.varies; }).length;
+                    meta.textContent = r.period + '  |  ' + entries.length + ' row' + (entries.length !== 1 ? 's' : '') +
+                        '  |  $' + (r.totalAmount || 0).toFixed(2) +
+                        (variesCount ? '  |  ' + variesCount + ' marked varies' : '');
+                    info.appendChild(meta);
+
+                    const btn = document.createElement('button');
+                    btn.className = 'px-4 py-2 bg-emerald-600 text-white text-sm rounded hover:bg-emerald-700 whitespace-nowrap';
+                    btn.textContent = 'Copy rows';
+                    btn.onclick = function() { copyRowsFrom(r.id); };
+
+                    card.appendChild(info);
+                    card.appendChild(btn);
+                    listDiv.appendChild(card);
+                });
+
+                document.getElementById('copy-modal').classList.remove('hidden');
+                document.getElementById('copy-modal').classList.add('flex');
+            } catch (e) { alert('Error loading reports: ' + e.message); }
+        }
+
+        function copyRowsFrom(id) {
+            const src = copyReports.find(function(x) { return x.id === id; });
+            if (!src) { alert('Could not find that report.'); return; }
+            const clearAll = document.getElementById('copy-clear-amounts').checked;
+
+            // Remove untouched blank rows so copied rows do not land under empty ones
+            document.querySelectorAll('#entries-tbody tr').forEach(function(row) {
+                const blank = !row.querySelector('.entry-date').value &&
+                              !row.querySelector('.entry-description').value.trim() &&
+                              !row.querySelector('.entry-amount').value;
+                if (blank) row.remove();
+            });
+
+            // Move dates by the gap between the two period start dates; if the new
+            // period is not set yet, move them forward one month.
+            let shift = 1;
+            const newFrom = document.getElementById('period-from').value;
+            if (newFrom && src.periodFrom) shift = monthIndex(newFrom) - monthIndex(src.periodFrom);
+
+            (src.entries || []).forEach(function(entry) {
+                addEntry(entry.category);
+                const row = document.getElementById('entry-' + entryId);
+                row.querySelector('.entry-date').value = entry.date ? shiftMonths(entry.date, shift) : '';
+                row.querySelector('.entry-description').value = entry.description || '';
+                const varies = !!entry.varies;
+                row.querySelector('.entry-varies').checked = varies;
+                const amt = row.querySelector('.entry-amount');
+                if (varies || clearAll) {
+                    amt.value = '';
+                    amt.placeholder = 'enter';
+                    amt.classList.add('needs-amount');
+                } else {
+                    amt.value = entry.amount || '';
+                }
+            });
+
+            if (!document.getElementById('client').value && src.client) setClient(src.client);
+            calculateTotal();
+            closeCopyModal();
         }
 
         function calculateTotal() {
@@ -1288,18 +1950,26 @@ EXPENSE_TEMPLATE = """
             const period = fromDate.toLocaleDateString('en-US', fmt) + ' - ' + toDate.toLocaleDateString('en-US', fmt);
 
             const entries = [];
+            let missingAmounts = 0;
             document.querySelectorAll('#entries-tbody tr').forEach(function(row) {
                 const date = row.querySelector('.entry-date').value;
                 const category = row.querySelector('.entry-category').value;
                 const description = row.querySelector('.entry-description').value;
-                const amount = parseFloat(row.querySelector('.entry-amount').value) || 0;
+                const amountInput = row.querySelector('.entry-amount');
+                const amount = parseFloat(amountInput.value) || 0;
+                const varies = row.querySelector('.entry-varies').checked;
                 if (date || description || amount) {
-                    entries.push({ date, category, description, amount });
+                    entries.push({ date, category, description, amount, varies });
+                    if ((varies || amountInput.classList.contains('needs-amount')) && !amount) missingAmounts++;
                 }
             });
 
             if (entries.length === 0) {
                 alert('Please add at least one expense entry before saving.');
+                return null;
+            }
+
+            if (missingAmounts > 0 && !confirm(missingAmounts + ' row(s) still have no amount entered. Save anyway?')) {
                 return null;
             }
 
@@ -1368,6 +2038,11 @@ EXPENSE_TEMPLATE = """
                 const reports = await response.json();
                 const listDiv = document.getElementById('saved-reports-list');
 
+                // Most recently created/updated first (savedDate refreshes on every save)
+                reports.sort(function(a, b) {
+                    return (Date.parse(b.savedDate) || b.id || 0) - (Date.parse(a.savedDate) || a.id || 0);
+                });
+
                 if (reports.length === 0) {
                     listDiv.innerHTML = '<p class="text-gray-600 text-center py-8">No saved expense reports yet.</p>';
                 } else {
@@ -1412,7 +2087,7 @@ EXPENSE_TEMPLATE = """
 
                 document.getElementById('sheet-title').value = r.title || '';
                 document.getElementById('submitted-by').value = r.submittedBy;
-                document.getElementById('client').value = r.client;
+                setClient(r.client);
                 if (r.periodFrom && r.periodTo) {
                     document.getElementById('period-from').value = r.periodFrom;
                     document.getElementById('period-to').value = r.periodTo;
@@ -1428,6 +2103,7 @@ EXPENSE_TEMPLATE = """
                     row.querySelector('.entry-date').value = entry.date;
                     row.querySelector('.entry-description').value = entry.description;
                     row.querySelector('.entry-amount').value = entry.amount;
+                    row.querySelector('.entry-varies').checked = !!entry.varies;
                 });
 
                 currentReportId = r.id;
@@ -1792,6 +2468,121 @@ def rename_user():
         'message': f'Renamed {result.modified_count} timesheet(s) from "Matthew" to "Matthew Vargas".'
     })
 
+
+def _client_names(user):
+    """All client names for one user: their saved clients plus any already used on
+    their timesheets or expense reports. De-duplicated ignoring case, sorted A-Z."""
+    seen = {}
+    sources = [
+        clients_collection.distinct('name', {'user': user}),
+        timesheets_collection.distinct('client', {'user': user}),
+        expenses_collection.distinct('client', {'user': user}),
+    ]
+    for names in sources:
+        for n in names:
+            if isinstance(n, str) and n.strip():
+                seen.setdefault(n.strip().lower(), n.strip())
+    return sorted(seen.values(), key=lambda s: s.lower())
+
+@app.route('/api/clients', methods=['GET'])
+def get_clients():
+    if 'user' not in session:
+        return jsonify({'error': 'Not authenticated'}), 401
+    return jsonify(_client_names(session['user']))
+
+@app.route('/api/clients', methods=['POST'])
+def add_client():
+    if 'user' not in session:
+        return jsonify({'error': 'Not authenticated'}), 401
+    user = session['user']
+    data = request.get_json(silent=True) or {}
+    name = ' '.join(str(data.get('name', '')).split())
+    if not name:
+        return jsonify({'error': 'Client name is required.'}), 400
+    if len(name) > 100:
+        return jsonify({'error': 'Client name must be 100 characters or fewer.'}), 400
+
+    existing = _client_names(user)
+    match = next((c for c in existing if c.lower() == name.lower()), None)
+    if match is None:
+        clients_collection.insert_one({'user': user, 'name': name})
+        existing = _client_names(user)
+        match = next(c for c in existing if c.lower() == name.lower())
+    return jsonify({'clients': existing, 'name': match})
+
+def _variants(collection, field, user, key):
+    """Exact stored spellings of one client (they can differ by letter case or outer spaces)."""
+    return [v for v in collection.distinct(field, {'user': user})
+            if isinstance(v, str) and v.strip().lower() == key]
+
+@app.route('/api/clients', methods=['PUT'])
+def rename_client():
+    """Rename a client everywhere for this user: the client list, saved timesheets and
+    saved expense reports (client names are stored as text on each of those)."""
+    if 'user' not in session:
+        return jsonify({'error': 'Not authenticated'}), 401
+    user = session['user']
+    data = request.get_json(silent=True) or {}
+    old = ' '.join(str(data.get('name', '')).split())
+    new = ' '.join(str(data.get('new_name', '')).split())
+    if not old or not new:
+        return jsonify({'error': 'Client name is required.'}), 400
+    if len(new) > 100:
+        return jsonify({'error': 'Client name must be 100 characters or fewer.'}), 400
+
+    existing = _client_names(user)
+    current = next((c for c in existing if c.lower() == old.lower()), None)
+    if current is None:
+        return jsonify({'error': 'Client not found.'}), 404
+    clash = next((c for c in existing if c.lower() == new.lower() and c.lower() != current.lower()), None)
+    if clash:
+        return jsonify({'error': 'A client named "' + clash + '" already exists.'}), 409
+
+    key = current.lower()
+    ts_names = _variants(timesheets_collection, 'client', user, key)
+    ex_names = _variants(expenses_collection, 'client', user, key)
+    cl_names = _variants(clients_collection, 'name', user, key)
+    ts = timesheets_collection.update_many({'user': user, 'client': {'$in': ts_names}}, {'$set': {'client': new}})
+    ex = expenses_collection.update_many({'user': user, 'client': {'$in': ex_names}}, {'$set': {'client': new}})
+    clients_collection.delete_many({'user': user, 'name': {'$in': cl_names}})
+    clients_collection.insert_one({'user': user, 'name': new})
+    return jsonify({
+        'clients': _client_names(user),
+        'name': new,
+        'updated_timesheets': ts.modified_count,
+        'updated_reports': ex.modified_count,
+    })
+
+@app.route('/api/clients', methods=['DELETE'])
+def delete_client():
+    """Delete a client from this user's list. Refused if any saved timesheet or expense
+    report still uses it, so saved history never points at a client that is gone."""
+    if 'user' not in session:
+        return jsonify({'error': 'Not authenticated'}), 401
+    user = session['user']
+    data = request.get_json(silent=True) or {}
+    name = ' '.join(str(data.get('name', '')).split())
+    existing = _client_names(user)
+    current = next((c for c in existing if c.lower() == name.lower()), None)
+    if not name or current is None:
+        return jsonify({'error': 'Client not found.'}), 404
+
+    key = current.lower()
+    used_ts = timesheets_collection.count_documents(
+        {'user': user, 'client': {'$in': _variants(timesheets_collection, 'client', user, key)}})
+    used_ex = expenses_collection.count_documents(
+        {'user': user, 'client': {'$in': _variants(expenses_collection, 'client', user, key)}})
+    if used_ts or used_ex:
+        parts = []
+        if used_ts:
+            parts.append(str(used_ts) + ' saved timesheet' + ('' if used_ts == 1 else 's'))
+        if used_ex:
+            parts.append(str(used_ex) + ' expense report' + ('' if used_ex == 1 else 's'))
+        return jsonify({'error': '"' + current + '" is used on ' + ' and '.join(parts) +
+                        ', so it cannot be deleted. Rename it instead, or delete those first.'}), 409
+
+    clients_collection.delete_many({'user': user, 'name': {'$in': _variants(clients_collection, 'name', user, key)}})
+    return jsonify({'clients': _client_names(user)})
 
 @app.route('/expenses')
 def expenses():
